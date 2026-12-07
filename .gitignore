@@ -1,0 +1,8 @@
+node_modules/
+.wrangler/
+dist/
+.dev.vars*
+.env*
+.pnpm-store/
+.DS_Store
+/wrangler.local.jsonc
