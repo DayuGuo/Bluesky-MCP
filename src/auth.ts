@@ -18,8 +18,9 @@ export interface OwnerProps {
 
 export const OWNER_SCOPE = "bluesky";
 const OWNER_ID = "owner";
-const OWNER_CODE_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+const SECRET_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const CHATGPT_CALLBACK = /^https:\/\/chatgpt\.com\/(?:connector_platform_oauth_redirect|connector\/oauth\/[A-Za-z0-9_-]+)$/;
+const CLAUDE_CALLBACK = "https://claude.ai/api/mcp/auth_callback";
 const AUTHORIZE_PATH = "/authorize";
 const MCP_PATH = "/mcp";
 const RESOURCE_METADATA_PATH = "/.well-known/oauth-protected-resource/mcp";
@@ -29,7 +30,25 @@ type AuthEnv = OAuthEnv & { OAUTH_PROVIDER: OAuthHelpers };
 type McpHandler<Env> = Pick<Required<ExportedHandler<Env>>, "fetch">;
 
 export function isOwnerCodeConfigured(value: unknown): value is string {
-  return typeof value === "string" && OWNER_CODE_PATTERN.test(value);
+  return typeof value === "string" && SECRET_PATTERN.test(value);
+}
+
+export function isAccessTokenConfigured(value: unknown): value is string {
+  return typeof value === "string" && SECRET_PATTERN.test(value);
+}
+
+// Bearer scheme is case-insensitive. The token itself stays case-sensitive.
+export function presentedAccessToken(authorization: string | null): string | undefined {
+  const match = /^Bearer ([A-Za-z0-9_-]{43})$/i.exec(authorization ?? "");
+  return match?.[1];
+}
+
+export function accessTokenMatches(expected: string, presented: string): boolean {
+  return matchesCode(expected, presented);
+}
+
+export function isAllowedOAuthRedirect(uri: string): boolean {
+  return uri === CLAUDE_CALLBACK || CHATGPT_CALLBACK.test(uri);
 }
 
 function matchesCode(expected: string, submitted: string): boolean {
@@ -98,7 +117,7 @@ async function authorize(request: Request, env: AuthEnv): Promise<Response> {
   const oauth = env.OAUTH_PROVIDER;
   if (request.method === "GET") {
     const auth = await oauth.parseAuthRequest(request);
-    if (!CHATGPT_CALLBACK.test(auth.redirectUri)) return new Response(null, { status: 400 });
+    if (!isAllowedOAuthRedirect(auth.redirectUri)) return new Response(null, { status: 400 });
     if (!auth.codeChallenge || auth.codeChallengeMethod !== "S256") {
       return redirect(authorizationErrorRedirect(auth, "invalid_request", "S256 PKCE is required."));
     }
@@ -132,7 +151,7 @@ async function authorize(request: Request, env: AuthEnv): Promise<Response> {
   const form = await readOwnerForm(request);
   const handle = form?.get("handle");
   const decision = form?.get("decision");
-  if (!handle || !OWNER_CODE_PATTERN.test(handle) || (decision !== "approve" && decision !== "deny")) {
+  if (!handle || !SECRET_PATTERN.test(handle) || (decision !== "approve" && decision !== "deny")) {
     return new Response(null, { status: 400, headers: browserHeaders() });
   }
 
@@ -182,7 +201,7 @@ export function createOAuthProvider<Env extends OAuthEnv>(publicOrigin: string, 
         } catch (error) {
           if (!(error instanceof AuthorizationError)) throw error;
           if (error.redirectTo) return redirect(error.redirectTo);
-          return new Response("授权请求无效或已过期，请在 ChatGPT 中重新连接。", {
+          return new Response("授权请求无效或已过期，请在客户端中重新连接。", {
             status: 400,
             headers: browserHeaders(new Headers({ "Content-Type": "text/plain; charset=utf-8" })),
           });
@@ -202,8 +221,8 @@ export function createOAuthProvider<Env extends OAuthEnv>(publicOrigin: string, 
     clientRegistrationCallback({ clientMetadata }) {
       const callbacks = clientMetadata.redirect_uris;
       if (!Array.isArray(callbacks) || !callbacks.length || !callbacks.every((uri: unknown) =>
-        typeof uri === "string" && CHATGPT_CALLBACK.test(uri))) {
-        return { code: "invalid_redirect_uri", description: "Use the ChatGPT web OAuth callback." };
+        typeof uri === "string" && isAllowedOAuthRedirect(uri))) {
+        return { code: "invalid_redirect_uri", description: "Use a ChatGPT or Claude web OAuth callback." };
       }
     },
     async tokenExchangeCallback({ env, props, userId }) {

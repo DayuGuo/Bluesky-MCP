@@ -9,6 +9,11 @@
 	],
 	"workers_dev": true,
 	"preview_urls": false,
+	// 首次部署保持为空。之后只在 git 忽略的 wrangler.local.jsonc 里
+	// 把 PUBLIC_ORIGIN 改成 Worker 的 https 根地址（不要路径，末尾斜杠可以），再部署一次。
+	"vars": {
+		"PUBLIC_ORIGIN": ""
+	},
 	"kv_namespaces": [
 		{
 			"binding": "OAUTH_KV"

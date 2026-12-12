@@ -56,6 +56,7 @@ test("only the owner can link, use and refresh a ChatGPT OAuth grant", async (t)
   const anonymous = await rawMcp();
   assert.equal(anonymous.status, 401);
   assert.match(anonymous.headers.get("WWW-Authenticate"), /resource_metadata/);
+  assert.equal((await rawMcp(randomBytes(32).toString("base64url"))).status, 401);
   const metadata = await send("/.well-known/oauth-protected-resource/mcp").then((r) => r.json());
   assert.equal(metadata.resource, resource);
   assert.deepEqual(metadata.authorization_servers, [origin]);
@@ -65,11 +66,22 @@ test("only the owner can link, use and refresh a ChatGPT OAuth grant", async (t)
     body: JSON.stringify({ client_name: "Test ChatGPT client", redirect_uris: [redirect], token_endpoint_auth_method: "none" }),
   });
   assert.equal((await register("https://other.example/connector_platform_oauth_redirect")).status, 400);
+  assert.equal((await register("http://127.0.0.1:8787/callback")).status, 400);
+  assert.equal((await register("https://claude.ai/api/mcp/auth_callback/")).status, 400);
   assert.equal((await register("https://chatgpt.com/connector/oauth/example-callback")).status, 201);
+  const claudeRegistered = await register("https://claude.ai/api/mcp/auth_callback");
+  assert.equal(claudeRegistered.status, 201);
+  const { client_id: claudeClientId } = await claudeRegistered.json();
   const registered = await register(callback);
   assert.equal(registered.status, 201);
   const { client_id } = await registered.json();
   const codeVerifier = randomBytes(32).toString("base64url");
+  const claudeParameters = new URLSearchParams({
+    client_id: claudeClientId, redirect_uri: "https://claude.ai/api/mcp/auth_callback", resource,
+    scope: "bluesky", state: "claude-state", response_type: "code", code_challenge_method: "S256",
+    code_challenge: createHash("sha256").update(codeVerifier).digest("base64url"),
+  });
+  assert.equal((await send(`/authorize?${claudeParameters}`)).status, 200);
   const parameters = new URLSearchParams({
     client_id, redirect_uri: callback, resource, scope: "bluesky offline_access", state: "test-state",
     response_type: "code", code_challenge_method: "S256",
@@ -134,4 +146,75 @@ test("only the owner can link, use and refresh a ChatGPT OAuth grant", async (t)
   const revoked = await refresh(active.refresh_token);
   assert.equal(revoked.status, 400);
   assert.equal((await revoked.json()).error, "invalid_grant");
+});
+
+test("a configured bearer token can call tools and the owner code cannot", async (t) => {
+  const origin = "https://bluesky-mcp.example.test";
+  const resource = `${origin}/mcp`;
+  const ownerCode = randomBytes(32).toString("base64url");
+  const accessToken = randomBytes(32).toString("base64url");
+  const did = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
+  const accessJwt = `header.${Buffer.from(JSON.stringify({ exp: Date.now() / 1000 + 3600 })).toString("base64url")}.signature`;
+  const pds = "https://mock.us-east.host.bsky.network";
+  const script = await readFile(new URL("../dist/worker.js", import.meta.url), "utf8");
+  const kvPersist = await mkdtemp(join(tmpdir(), "bluesky-mcp-bearer-"));
+  const mf = new Miniflare(convertV4MiniflareOptions({
+    modules: true,
+    script,
+    compatibilityDate: "2026-05-01",
+    compatibilityFlags: ["nodejs_compat", "fetch_redirect_error"],
+    bindings: {
+      PUBLIC_ORIGIN: `${origin}/`, OWNER_CODE: ownerCode, MCP_ACCESS_TOKEN: accessToken,
+      BLUESKY_IDENTIFIER: did, BLUESKY_APP_PASSWORD: "mock-app-password",
+    },
+    kvNamespaces: ["OAUTH_KV"],
+    kvPersist,
+    outboundService: async (request) => {
+      const url = new URL(request.url);
+      if (url.href === "https://bsky.social/xrpc/com.atproto.server.createSession") {
+        return Response.json({ did, accessJwt, refreshJwt: "mock-refresh", didDoc: {
+          service: [{ id: "#atproto_pds", serviceEndpoint: pds }],
+        } });
+      }
+      assert.equal(url.origin, pds);
+      return Response.json({ feed: [], cursor: "next" });
+    },
+  }));
+  t.after(async () => {
+    await mf.dispose();
+    await rm(kvPersist, { recursive: true, force: true });
+  });
+  const send = (path, init) => mf.dispatchFetch(new URL(path, origin).href, init);
+  const ready = await send("/");
+  assert.equal(ready.status, 200);
+  assert.equal((await ready.json()).status, "ready");
+
+  const call = (token) => send(resource, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0", id: 1, method: "tools/list", params: {},
+    }),
+  });
+  assert.equal((await call(ownerCode)).status, 401);
+  assert.equal((await call(randomBytes(32).toString("base64url"))).status, 401);
+  const client = new Client({ name: "bearer-test", version: "1" });
+  const transport = new StreamableHTTPClientTransport(new URL(resource), {
+    requestInit: { headers: { Authorization: `Bearer ${accessToken}` } },
+    fetch: (url, init) => send(String(url), init),
+  });
+  await client.connect(transport);
+  try {
+    const result = await client.callTool({ name: "bluesky_get_timeline", arguments: {} });
+    assert.equal(result.isError, undefined);
+    assert.deepEqual(JSON.parse(result.content[0].text), { posts: [], cursor: "next" });
+    assert.equal(JSON.stringify(result).includes(accessToken), false);
+    assert.equal(JSON.stringify(result).includes(ownerCode), false);
+  } finally {
+    await client.close();
+  }
 });

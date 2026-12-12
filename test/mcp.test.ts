@@ -67,4 +67,17 @@ test("the endpoint rejects other origins and declines standalone SSE", async () 
   }), unexpectedCall);
   assert.equal(unsupported.status, 405);
   assert.equal(unsupported.headers.get("Allow"), "POST");
+
+  for (const origin of ["https://claude.ai", "https://grok.com"]) {
+    const allowed = await handleMcp(new Request(endpoint, {
+      method: "POST",
+      headers: {
+        Origin: origin,
+        Accept: "application/json, text/event-stream",
+        "Content-Type": "application/json",
+      },
+      body: "{}",
+    }), unexpectedCall);
+    assert.notEqual(allowed.status, 403, origin);
+  }
 });

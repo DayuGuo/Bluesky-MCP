@@ -23,7 +23,13 @@ export async function handleMcp(
   callBlueskyTool: CallBlueskyTool,
   oauthScope = "bluesky",
 ): Promise<Response> {
-  const allowedOrigins = [new URL(request.url).origin, "https://chatgpt.com", "https://chat.openai.com"];
+  const allowedOrigins = [
+    new URL(request.url).origin,
+    "https://chatgpt.com",
+    "https://chat.openai.com",
+    "https://claude.ai",
+    "https://grok.com",
+  ];
   const origin = request.headers.get("Origin");
   if (origin !== null && !allowedOrigins.includes(origin)) {
     return new Response("Forbidden", { status: 403, headers: { "Cache-Control": "no-store" } });
