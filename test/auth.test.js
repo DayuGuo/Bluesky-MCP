@@ -202,6 +202,19 @@ test("a configured bearer token can call tools and the owner code cannot", async
   });
   assert.equal((await call(ownerCode)).status, 401);
   assert.equal((await call(randomBytes(32).toString("base64url"))).status, 401);
+  const initialize = await send(resource, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0", id: 1, method: "initialize",
+      params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "setup-check", version: "0" } },
+    }),
+  });
+  assert.equal(initialize.status, 200);
   const client = new Client({ name: "bearer-test", version: "1" });
   const transport = new StreamableHTTPClientTransport(new URL(resource), {
     requestInit: { headers: { Authorization: `Bearer ${accessToken}` } },
@@ -216,5 +229,59 @@ test("a configured bearer token can call tools and the owner code cannot", async
     assert.equal(JSON.stringify(result).includes(ownerCode), false);
   } finally {
     await client.close();
+  }
+});
+
+test("an unset, empty, or wrong-length access token never authorizes", async (t) => {
+  const origin = "https://bluesky-mcp.example.test";
+  const ownerCode = randomBytes(32).toString("base64url");
+  const presented = randomBytes(32).toString("base64url");
+  const did = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
+  const script = await readFile(new URL("../dist/worker.js", import.meta.url), "utf8");
+  const body = JSON.stringify({
+    jsonrpc: "2.0", id: 1, method: "initialize",
+    params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "setup-check", version: "0" } },
+  });
+  const secrets = [
+    ["unset", undefined],
+    ["empty", ""],
+    ["blank", "   "],
+    ["short", "abcd"],
+    ["long", "a".repeat(44)],
+  ];
+  for (const [label, secret] of secrets) {
+    const kvPersist = await mkdtemp(join(tmpdir(), "bluesky-mcp-empty-"));
+    const bindings = {
+      PUBLIC_ORIGIN: origin, OWNER_CODE: ownerCode, BLUESKY_IDENTIFIER: did,
+      BLUESKY_APP_PASSWORD: "mock-app-password",
+    };
+    if (secret !== undefined) bindings.MCP_ACCESS_TOKEN = secret;
+    const mf = new Miniflare(convertV4MiniflareOptions({
+      modules: true,
+      script,
+      compatibilityDate: "2026-05-01",
+      compatibilityFlags: ["nodejs_compat", "fetch_redirect_error"],
+      bindings,
+      kvNamespaces: ["OAUTH_KV"],
+      kvPersist,
+      outboundService: async () => assert.fail(`${label}: Bluesky was called without a valid access token`),
+    }));
+    t.after(async () => {
+      await mf.dispose();
+      await rm(kvPersist, { recursive: true, force: true });
+    });
+    const send = (headers) => mf.dispatchFetch(new URL("/mcp", origin).href, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        ...headers,
+      },
+      body,
+    });
+    assert.equal((await send()).status, 401, label);
+    assert.equal((await send({ Authorization: "Bearer " })).status, 401, label);
+    assert.equal((await send({ Authorization: `Bearer ${presented}` })).status, 401, label);
+    assert.equal((await send({ Authorization: `Bearer ${ownerCode}` })).status, 401, label);
   }
 });

@@ -48,28 +48,29 @@ Wrangler 用仓库里锁定的版本，通过 `pnpm exec wrangler` 运行，不�
 
 ## 2. 取得 v0.1.0 的代码
 
-先试公开地址：
+先看公开地址上有没有这个标签。标签不存在时，这条命令仍会以状态码 0 结束，而且输出是空的，所以要看输出，不能只看有没有报错。如果它停住等你输入 GitHub 密码或 token，停掉它，改走下面的 `gh` 路径，不要把 token 填进去。
 
 ```sh
-git ls-remote --tags https://github.com/DayuGuo/Bluesky-MCP.git v0.1.0
+git ls-remote --tags https://github.com/DayuGuo/Bluesky-MCP.git refs/tags/v0.1.0
 ```
 
-成功且输出里有 `v0.1.0` 时：
+输出里有 `refs/tags/v0.1.0` 时：
 
 ```sh
 git clone --depth 1 --branch v0.1.0 https://github.com/DayuGuo/Bluesky-MCP.git
 cd Bluesky-MCP
 ```
 
-失败时，仓库多半还是私有的，或者标签还没建。请用户在自己的终端完成 `gh auth login`（浏览器登录，不要把 token 贴进对话），然后：
+命令失败，或者输出是空的：仓库多半还是私有的。请用户在自己的终端完成 `gh auth login`（浏览器登录，不要把 token 贴进对话），然后确认标签真的存在再克隆：
 
 ```sh
 gh auth status
+gh api repos/DayuGuo/Bluesky-MCP/git/ref/tags/v0.1.0 --jq .ref
 gh repo clone DayuGuo/Bluesky-MCP Bluesky-MCP -- --depth 1 --branch v0.1.0
 cd Bluesky-MCP
 ```
 
-如果错误是找不到标签 `v0.1.0`，停下来。告诉用户：维护者需要在包含这份 `SKILL.md` 的合并提交上创建标签 `v0.1.0`。不要改克隆 `main`，也不要去拉别的分支。
+`gh api` 返回 404，或克隆报找不到 `v0.1.0` 时，停下来。告诉用户：维护者需要在包含这份 `SKILL.md` 的合并提交上创建标签 `v0.1.0`。不要改克隆 `main`，也不要去拉别的分支。目录 `Bluesky-MCP` 已经存在时，不要再克隆一次；进入该目录，确认 `git rev-parse HEAD` 对应的就是 `refs/tags/v0.1.0`。
 
 确认工作区里有 `package.json`、`pnpm-lock.yaml`、`wrangler.jsonc` 和 `src/worker.ts`。
 
@@ -80,12 +81,13 @@ cd Bluesky-MCP
 ```sh
 corepack enable
 corepack prepare pnpm@11.25.0 --activate
+hash -r
 pnpm -v
 pnpm install --frozen-lockfile
 pnpm test
 ```
 
-`pnpm -v` 应是 `11.25.0`。测试在本地跑，OAuth 和发帖都用模拟数据，不需要 Cloudflare 登录，也不会接触用户的 Bluesky。测试失败就停，把错误原文给用户，不要开始部署。
+`pnpm -v` 必须是 `11.25.0`。如果 shell 仍在用旧的 pnpm，后面的每条 `pnpm` 都改成 `corepack pnpm`。测试在本地跑，OAuth 和发帖都用模拟数据，不需要 Cloudflare 登录，也不会接触用户的 Bluesky。测试失败就停，把错误原文给用户，不要开始部署。
 
 ## 4. 准备本机 Wrangler 配置
 

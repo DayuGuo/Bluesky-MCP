@@ -44,6 +44,9 @@ export function presentedAccessToken(authorization: string | null): string | und
 }
 
 export function accessTokenMatches(expected: string, presented: string): boolean {
+  // Reject missing, empty, and wrong-length values before comparing. Two empty
+  // strings would otherwise compare equal and authorize every request.
+  if (!isAccessTokenConfigured(expected) || !isAccessTokenConfigured(presented)) return false;
   return matchesCode(expected, presented);
 }
 
